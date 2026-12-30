@@ -1,3 +1,5 @@
+import { RoadBikeMark } from "./RoadBikeMark";
+import { RouteIllustration } from "./RouteIllustration";
 import { useState } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type {
@@ -69,7 +71,7 @@ export function AuthScreen({ setupRequired, onAuthenticated }: { setupRequired: 
   return (
     <main className="auth-shell">
       <section className="auth-panel">
-        <div className="brand-mark" aria-hidden="true"><span /><span /><span /></div>
+        <div className="brand-mark"><RoadBikeMark /></div>
         <p className="eyebrow">Bike Dashboard · privado</p>
         <h1>{setupRequired ? "Activa tu cuaderno de ruta" : "Vuelve a la carretera"}</h1>
         <p className="auth-copy">
@@ -99,10 +101,7 @@ export function AuthScreen({ setupRequired, onAuthenticated }: { setupRequired: 
         )}
       </section>
       <aside className="auth-route" aria-label="Ilustración de ruta ciclista">
-        <svg viewBox="0 0 640 800" role="img" aria-label="Trazado abstracto de una ruta">
-          <path d="M64 728C152 624 88 540 196 474C298 412 248 312 358 270C468 228 420 124 578 70" />
-          <circle cx="64" cy="728" r="9" /><circle cx="578" cy="70" r="9" />
-        </svg>
+        <RouteIllustration />
         <p><span>100%</span> local antes de sincronizar</p>
       </aside>
     </main>

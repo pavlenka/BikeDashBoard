@@ -108,3 +108,7 @@ export function formatGoalPeriod(value: string) {
 export function formatCompact(value: number) {
   return new Intl.NumberFormat("es-ES", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
+
+export function formatTrainingHours(hours: number | null | undefined) {
+  return hours === null || hours === undefined ? "—" : `${numberFormat.format(hours)} h`;
+}

@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"tsx watch src/server/index.ts\" \"vite\"",
-    "build": "vite build && tsc -p tsconfig.server.json",
+    "build": "vite build && tsc -p tsconfig.server.json && node scripts/copy-geodata.mjs",
     "start": "node dist/server/server/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -30,7 +30,7 @@
     "better-sqlite3": "^13.0.3",
     "echarts": "^6.1.0",
     "fastify": "^5.12.1",
-    "maplibre-gl": "^5.16.0",
+    "maplibre-gl": "^6.15.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "saxes": "^6.0.0"
@@ -45,6 +45,6 @@
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "vite": "^8.2.2",
-    "vitest": "^4.1.1"
+    "vitest": "^5.0.5"
   }
 }

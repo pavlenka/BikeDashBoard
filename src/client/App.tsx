@@ -1,12 +1,14 @@
+import { BikesPage } from "./components/BikesPage";
+import type { BikesResponse } from "../shared/contracts";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { startRegistration } from "@simplewebauthn/browser";
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
 
 import type {
   ActivitySummary,
+  ActivityDetailResponse,
   AuthStatus,
   DashboardSummary,
-  NormalizedCyclingActivityV1,
 } from "../shared/contracts";
 import { api } from "./lib/api";
 import { ActivityDetail } from "./components/ActivityDetail";
@@ -15,16 +17,22 @@ import { AuthScreen } from "./components/AuthScreen";
 import { Dashboard } from "./components/Dashboard";
 import { ImportPanel } from "./components/ImportPanel";
 import { RoutesView } from "./components/RoutesView";
-import { RoadBikeMark } from "./components/RoadBikeMark";
+import { Modal } from "./components/Modal";
+import { AppNavigation, type AppView } from "./components/AppNavigation";
 import { SettingsPage } from "./components/SettingsPage";
-
-type View = "dashboard" | "analytics" | "routes" | "import" | "settings";
+import { CoachPage } from "./components/CoachPage";
 
 const emptySummary: DashboardSummary = {
+  trainingTime: { weeklyHours: null, monthlyHours: null, yearlyHours: null },
   from: null,
   to: null,
   rides: 0,
   distanceM: 0,
+  indoorDistanceM: 0,
+  indoorRides: 0,
+  averageDurationS: null,
+  averageElevationGainM: null,
+  averageEnergyKcal: null,
   durationS: 0,
   movingTimeS: 0,
   elevationGainM: 0,
@@ -36,25 +44,40 @@ const emptySummary: DashboardSummary = {
 
 export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [view, setView] = useState<View>("dashboard");
+  const [view, setView] = useState<AppView>("dashboard");
+  const [bikesData, setBikesData] = useState<BikesResponse>({ bikes: [], defaults: { outdoorBikeId: null, indoorBikeId: null } });
+  const [routeBikeFilter, setRouteBikeFilter] = useState("all");
   const [summary, setSummary] = useState(emptySummary);
   const [activities, setActivities] = useState<ActivitySummary[]>([]);
-  const [selected, setSelected] = useState<NormalizedCyclingActivityV1 | null>(null);
+  const [selected, setSelected] = useState<ActivityDetailResponse | null>(null);
+  const [routeSequence, setRouteSequence] = useState<string[]>([]);
+  const [navigationError, setNavigationError] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dashboardLoaded, setDashboardLoaded] = useState(false);
+  const [dashboardError, setDashboardError] = useState("");
 
   useLayoutEffect(() => {
-    if (selected) window.scrollTo(0, 0);
-  }, [selected]);
+    window.scrollTo(0, 0);
+  }, [selectedId, view]);
 
   const loadDashboard = useCallback(async () => {
-    const [nextSummary, nextActivities] = await Promise.all([
-      api<DashboardSummary>("/api/dashboard/summary"),
-      api<ActivitySummary[]>("/api/activities"),
-    ]);
-    setSummary(nextSummary);
-    setActivities(nextActivities);
+    setDashboardError("");
+    try {
+      const [nextSummary, nextActivities, nextBikes] = await Promise.all([
+        api<DashboardSummary>("/api/dashboard/summary"),
+        api<ActivitySummary[]>("/api/activities"),
+        api<BikesResponse>("/api/bikes"),
+      ]);
+      setBikesData(nextBikes);
+      setSummary(nextSummary);
+      setActivities(nextActivities);
+      setDashboardLoaded(true);
+    } catch (error) {
+      setDashboardError("No se han podido cargar tus datos. Inténtalo de nuevo.");
+      throw error;
+    }
   }, []);
 
   useEffect(() => {
@@ -63,6 +86,7 @@ export default function App() {
         setAuth(status);
         if (status.authenticated) await loadDashboard();
       })
+      .catch(() => { /* Data errors are shown with a retry action below. */ })
       .finally(() => setLoading(false));
   }, [loadDashboard]);
 
@@ -73,13 +97,27 @@ export default function App() {
     await loadDashboard();
   }
 
-  async function selectActivity(id: string) {
+  async function selectActivity(id: string, sequence?: string[]) {
     setLoading(true);
     try {
-      setSelected(await api<NormalizedCyclingActivityV1>(`/api/activities/${id}`));
+      setSelected(await api<ActivityDetailResponse>(`/api/activities/${id}`));
       setSelectedId(id);
+      setRouteSequence(sequence ?? activities.map(activity => activity.id));
+      setNavigationError("");
     } finally {
       setLoading(false);
+    }
+  }
+
+  const selectedIndex = selectedId ? routeSequence.indexOf(selectedId) : -1;
+  const previousId = selectedIndex > 0 ? routeSequence[selectedIndex - 1] : undefined;
+  const nextId = selectedIndex >= 0 ? routeSequence[selectedIndex + 1] : undefined;
+
+  async function navigateActivity(id: string) {
+    try {
+      await selectActivity(id, routeSequence);
+    } catch {
+      setNavigationError("No se ha podido cargar la ruta. Inténtalo de nuevo.");
     }
   }
 
@@ -105,6 +143,8 @@ export default function App() {
     await api("/api/auth/logout", { method: "POST", body: "{}" });
     setAuth({ authenticated: false, setupRequired: false });
     setActivities([]);
+    setDashboardLoaded(false);
+    setDashboardError("");
   }
 
   if (loading && !auth) return <div className="app-loading"><span /><p>Preparando tu ruta…</p></div>;
@@ -112,33 +152,40 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <button className="wordmark" onClick={() => { setView("dashboard"); setSelected(null); }}><span>BD</span><RoadBikeMark /><strong>Bike Dashboard</strong></button>
-        <nav aria-label="Principal">
-          <button className={view === "dashboard" && !selected ? "active" : ""} onClick={() => { setView("dashboard"); setSelected(null); }}>Resumen</button>
-          <button className={view === "analytics" && !selected ? "active" : ""} onClick={() => { setView("analytics"); setSelected(null); }}>Análisis</button>
-          <button className={view === "routes" ? "active" : ""} onClick={() => { setView("routes"); setSelected(null); }}>Rutas</button>
-          <button className={view === "import" ? "active" : ""} onClick={() => { setView("import"); setSelected(null); }}>Importar</button>
-        </nav>
-        <button className="profile-button" onClick={() => { setView("settings"); setSelected(null); }} aria-label="Ajustes">P</button>
-      </header>
+      <AppNavigation view={view} inActivity={Boolean(selected)} onNavigate={(next) => { setView(next); setSelected(null); setSelectedId(null); }} />
 
       <main className="main-content">
-        {selected ? (
-          <ActivityDetail activity={selected} onBack={() => setSelected(null)} onDelete={deleteSelectedActivity} />
+        {!dashboardLoaded ? (
+          dashboardError ? (
+            <section className="empty-state" role="alert">
+              <h1>No hemos podido cargar tus datos</h1>
+              <p>{dashboardError}</p>
+              <button className="button button--primary" onClick={() => { void loadDashboard().catch(() => {}); }}>Reintentar</button>
+            </section>
+          ) : (
+            <div className="app-loading app-loading--content" role="status" aria-live="polite">
+              <span aria-hidden="true" /><p>Cargando tus datos…</p>
+            </div>
+          )
+        ) : selected ? (
+          <ActivityDetail onPrevious={previousId ? () => { void navigateActivity(previousId); } : undefined} onNext={nextId ? () => { void navigateActivity(nextId); } : undefined} navigating={loading} navigationError={navigationError} bikes={bikesData.bikes} onBikeSaved={async () => { await loadDashboard(); setSelected(await api<ActivityDetailResponse>(`/api/activities/${selectedId}`)); }} key={selectedId} onActivityChanged={async (id) => { await loadDashboard(); await selectActivity(id); }} activityId={selectedId!} activity={selected} onBack={() => { setSelected(null); setSelectedId(null); void loadDashboard(); }} onDelete={deleteSelectedActivity} onConfigure={() => { setSelected(null); setView("settings"); }} />
         ) : view === "dashboard" ? (
           <Dashboard summary={summary} activities={activities} onSelect={selectActivity} onImport={() => setView("import")} />
+        ) : view === "coach" ? (
+          <CoachPage onSelectActivity={selectActivity} />
         ) : view === "analytics" ? (
           <AnalyticsPage activities={activities} onSelect={selectActivity} onConfigure={() => setView("settings")} />
         ) : view === "routes" ? (
-          <RoutesView activities={activities} onSelect={selectActivity} />
+          <RoutesView activities={activities} onSelect={selectActivity} bikes={bikesData.bikes} bikeFilter={routeBikeFilter} onBikeFilter={setRouteBikeFilter} onSaved={loadDashboard} />
+        ) : view === "bikes" ? (
+          <BikesPage data={bikesData} onSaved={loadDashboard} onRoutes={id => { setRouteBikeFilter(id); setView("routes"); }} />
         ) : view === "import" ? (
           <ImportPanel onImported={async () => { await loadDashboard(); setView("dashboard"); }} />
         ) : <SettingsPage recoverySession={Boolean(auth.recoverySession)} onAddPasskey={addPasskey} onLogout={logout} onSaved={loadDashboard} />}
       </main>
 
       {recoveryCodes.length > 0 && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
+        <Modal className="modal-backdrop" labelledBy="recovery-title">
           <section className="recovery-modal">
             <p className="eyebrow">Solo se mostrarán una vez</p>
             <h2 id="recovery-title">Guarda tus códigos de recuperación</h2>
@@ -146,7 +193,7 @@ export default function App() {
             <div className="recovery-grid">{recoveryCodes.map((code) => <code key={code}>{code}</code>)}</div>
             <button className="button button--primary" onClick={() => setRecoveryCodes([])}>Ya los he guardado</button>
           </section>
-        </div>
+        </Modal>
       )}
       {loading && <div className="loading-line" />}
     </div>

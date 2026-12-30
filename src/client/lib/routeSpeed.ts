@@ -1,4 +1,5 @@
 import type { RouteSpeedPoint } from "../../shared/contracts";
+import { splitSegments } from "../../shared/segments";
 
 const EARTH_RADIUS_M = 6_378_137;
 const MAX_CYCLING_SPEED_MPS = 120 / 3.6;
@@ -43,7 +44,9 @@ function percentile(sorted: number[], ratio: number) {
   return sorted[lower] + ((sorted[lower + 1] ?? sorted[lower]) - sorted[lower]) * remainder;
 }
 
-export function buildSpeedSegments(points: RouteSpeedPoint[], fallbackAverageSpeedMps?: number | null) {
+export function buildSpeedSegments(points: RouteSpeedPoint[], fallbackAverageSpeedMps?: number | null): { segments: SpeedSegment[]; range: { low: number; high: number } | null } {
+  const recordings = splitSegments(points);
+  if (recordings.length > 1) return buildSpeedRoutes(recordings, recordings.map(() => fallbackAverageSpeedMps ?? null));
   const segments: SpeedSegment[] = [];
   const pointSpeeds = points.slice(1).map((point, index) => segmentSpeed(points[index], point));
   if (

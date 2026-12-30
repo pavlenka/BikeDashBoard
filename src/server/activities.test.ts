@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./db.js", () => ({ db: mocks }));
 vi.mock("./auth.js", () => ({ requireSession: vi.fn() }));
-vi.mock("./analytics.js", () => ({ dashboardSummary: vi.fn() }));
+vi.mock("./analytics.js", () => ({ dashboardSummary: vi.fn(), invalidateAnalyticsCache: vi.fn() }));
 
 import { excludeActivity, upsertActivity } from "./activities.js";
 
@@ -62,6 +62,7 @@ describe("exclusión permanente de salidas", () => {
     const tombstoneRun = vi.fn();
     const deleteRun = vi.fn();
     mocks.prepare.mockImplementation((sql: string) => {
+      if (sql.includes("JOIN activity_merge_parts")) return { all: vi.fn().mockReturnValue([]) };
       if (sql.includes("SELECT source_id")) return { get: vi.fn().mockReturnValue({ sourceId: "apple-ride-1" }) };
       if (sql.includes("INSERT INTO excluded_activities")) return { run: tombstoneRun };
       if (sql.includes("DELETE FROM activities")) return { run: deleteRun };

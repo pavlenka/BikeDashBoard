@@ -1,0 +1,43 @@
+// Original SVG glyphs. Shared by the UI and the exported design sheet.
+export const iconPaths = {
+  "calendar": "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2-3v6m10-6v6M3 11h18M7 15h2m4 0h2m-8 3h2",
+  "trophy": "M7 3h10v5a5 5 0 0 1-10 0V3Zm0 2H3v3a4 4 0 0 0 4 4m10-7h4v3a4 4 0 0 1-4 4m-5 1v5m-5 3h10m-8 0v-3h6v3",
+  "flat": "M2 17h20M4 12h4m4 0h4m4 0h2",
+  "rolling": "M2 17c3 0 3-9 7-9s4 9 8 9c2 0 3-3 5-3",
+
+  "distance": "M6 3 3 21m15-18 3 18M12 3v3m0 4v4m0 4v3",
+  "time": "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+  "elevation": "m2 20 7-14 5 9 3-5 5 10H2m4.5-9 2.5 2 2.5-2",
+  "rides": "M9 16a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0m13 0a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M5.5 16 9 8l4 8H5.5L9 8h6.5l3 8M7 8h4m4.5 0L14 4h4",
+  "energy": "M13 3c1 5 6 6 6 11a7 7 0 0 1-14 0c0-3 2-5 4-7 0 3 1 4 2 4 2-2 2-5 2-8Zm-1 11c-1 2-3 3-3 5a3 3 0 0 0 6 0c0-2-2-3-3-5Z",
+  "heart": "M20 12c3-4 1-9-3-9-2 0-4 1-5 3-1-2-3-3-5-3-4 0-6 5-3 9l8 9 5-5M3 12h5l2-3 3 6 2-3h6",
+  "speed": "M4 20a9 9 0 1 1 16 0H4Zm8-6 5-6M5 10l2 1m5-6v2m7 3-2 1",
+  "power": "m13 2-9 12h7l-1 8L20 9h-7V2Z",
+  "cadence": "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M12 12l5 5h4M12 12 7 7H3M7 3a10 10 0 0 1 14 8M17 21A10 10 0 0 1 3 13",
+  "body": "M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Zm2 5a6 6 0 0 1 8 0l-4 5-4-5Zm4 5 1-5",
+  "sun": "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
+  "moon": "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
+  "appearance": "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 3v18m0-14h5m-5 5h9m-9 5h5",
+  "dashboard": "M3 3h7v7H3V3Zm11 0h7v11h-7V3ZM3 14h7v7H3v-7Zm11 4h7v3h-7v-3Z",
+  "coach": "M14 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0M3 21v-3a5 5 0 0 1 5-5h3m5 0 2-2 3 3-2 2m-3-3-4 4-1 4 4-1 4-4",
+  "analytics": "M4 3v17h17M8 15l4-5 4 2 5-7",
+  "routes": "m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15",
+  "import": "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+  "upload": "M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5",
+  "settings": "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7V4Zm6 6h4v4h-4v-4Zm-6 6h4v4H7v-4Z",
+  "menu": "M4 6h16M4 12h16M4 18h16",
+  "close": "m6 6 12 12M6 18 18 6",
+  "arrowRight": "M4 12h16m-6-6 6 6-6 6",
+  "arrowLeft": "M20 12H4m6-6-6 6 6 6",
+  "arrowUp": "M12 20V4m-6 6 6-6 6 6",
+  "arrowDown": "M12 4v16m-6-6 6 6 6-6",
+  "sort": "M8 20V4m-4 4 4-4 4 4m4-4v16m-4-4 4 4 4-4",
+  "recenter": "M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
+  "plus": "M5 12h14M12 5v14",
+  "minus": "M5 12h14",
+  "compass": "m15 9-3 9-3-9 3-6 3 6Z",
+  "expand": "M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6",
+  "collapse": "M3 9h6V3m6 0v6h6M9 21v-6H3m12 6v-6h6"
+} as const;
+
+export type AppIconName = keyof typeof iconPaths;

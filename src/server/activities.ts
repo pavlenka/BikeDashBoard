@@ -1,3 +1,4 @@
+import { activityBike, assignDefaultBike } from "./bikes.js";
 import { randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -5,15 +6,31 @@ import type { FastifyInstance } from "fastify";
 
 import type {
   ActivitySummary,
+  ActivityDetailResponse,
+  ActivityMapFallbackLocation,
   DashboardSummary,
+  EquivalentDistanceEstimate,
   NormalizedCyclingActivityV1,
 } from "../shared/contracts.js";
 import { DATA_SCHEMA_VERSION } from "../shared/contracts.js";
 import { db } from "./db.js";
 import { requireSession } from "./auth.js";
-import { dashboardSummary } from "./analytics.js";
+import { dashboardSummary, invalidateAnalyticsCache } from "./analytics.js";
 import type { TimeGranularity } from "../shared/contracts.js";
-import { createRoutePreview, createSpeedRoutePreview } from "./routePreview.js";
+import { createRoutePreview, createSpeedRoutePreview, createSegmentedRoutePreview } from "./routePreview.js";
+import { matchActivityToPlannedSession } from "./coach.js";
+import { enqueueActivityAnalysis, fingerprintActivityPayload } from "./activityAnalysis.js";
+
+import { refreshMergeForPart, registerActivityMergeRoutes } from "./activityMergeStore.js";
+import { backfillRouteMunicipalities, refreshRouteMunicipalities } from "./routeMunicipalityStore.js";
+import { countedActivityDistance, getEquivalentDistanceEstimate } from "./equivalentDistanceStore.js";
+
+// Kept on the server and returned only by authenticated activity endpoints.
+const HOME_MAP_FALLBACK: ActivityMapFallbackLocation = {
+  latitude: 41.3757,
+  longitude: 2.1033,
+  label: "Casa · Avinguda de Tomàs Giménez 9, 08906 L'Hospitalet de Llobregat",
+};
 
 function value(metric: { value: number | null }) {
   return Number.isFinite(metric.value) ? metric.value : null;
@@ -76,7 +93,15 @@ function rebuildSpeedRoutePreviews() {
 export function upsertActivity(
   importId: string,
   activity: NormalizedCyclingActivityV1,
-  { updateImportMarker = true }: { updateImportMarker?: boolean } = {},
+  options: { updateImportMarker?: boolean; skipEffects?: boolean } = {},
+): "created" | "updated" | "ignored" {
+  return db.transaction(() => persistActivity(importId, activity, options))();
+}
+
+function persistActivity(
+  importId: string,
+  activity: NormalizedCyclingActivityV1,
+  { updateImportMarker = true, skipEffects = false }: { updateImportMarker?: boolean; skipEffects?: boolean } = {},
 ): "created" | "updated" | "ignored" {
   assertActivity(activity);
   const excluded = db
@@ -86,9 +111,33 @@ export function upsertActivity(
   const existing = db
     .prepare("SELECT id, created_at FROM activities WHERE source_id = ?")
     .get(activity.sourceId) as { id: string; created_at: string } | undefined;
+  if (!skipEffects && existing && db.prepare("SELECT 1 FROM activity_merges WHERE activity_id=?").get(existing.id)) return "ignored";
+  const repair = existing && db.prepare("SELECT payload_gzip FROM activity_route_repairs WHERE activity_id=?").get(existing.id) as { payload_gzip: Buffer } | undefined;
+  if (repair) {
+    const corrected = JSON.parse(gunzipSync(repair.payload_gzip).toString("utf8")) as NormalizedCyclingActivityV1;
+    // Keep incoming physiology and metadata; only the manually repaired route metrics are pinned.
+    if (Date.parse(corrected.startAt) !== Date.parse(activity.startAt) || Date.parse(corrected.endAt) !== Date.parse(activity.endAt)) {
+      throw new Error("manual_route_repair_time_mismatch");
+    }
+    activity = {
+      ...activity,
+      route: corrected.route,
+      durationS: corrected.durationS,
+      movingTimeS: corrected.movingTimeS,
+      distanceM: corrected.distanceM,
+      elevationGainM: corrected.elevationGainM,
+      averageSpeedMps: corrected.averageSpeedMps,
+      maximumSpeedMps: corrected.maximumSpeedMps,
+      series: { ...activity.series, speed: corrected.series.speed },
+      warnings: [...new Set([...activity.warnings, ...corrected.warnings])],
+    };
+    assertActivity(activity);
+  }
   const id = existing?.id ?? randomUUID();
   const now = new Date().toISOString();
-  const preview = createRoutePreview(activity.route);
+  const serializedActivity = JSON.stringify(activity);
+  const segmentedPreview = createSegmentedRoutePreview(activity.route);
+  const preview = segmentedPreview.flat();
   const speedPreview = createSpeedRoutePreview(activity.route);
 
   const seenImportUpdate = updateImportMarker
@@ -151,35 +200,53 @@ export function upsertActivity(
     now,
   );
 
+  if (!existing && !activity.merge) assignDefaultBike(id, activity.indoor);
+
   db.prepare(
     `INSERT INTO activity_payloads(activity_id, schema_version, payload_gzip)
      VALUES (?, ?, ?)
      ON CONFLICT(activity_id) DO UPDATE SET
        schema_version=excluded.schema_version, payload_gzip=excluded.payload_gzip`,
-  ).run(id, DATA_SCHEMA_VERSION, gzipSync(Buffer.from(JSON.stringify(activity))));
+  ).run(id, DATA_SCHEMA_VERSION, gzipSync(Buffer.from(serializedActivity)));
+
+  db.prepare("UPDATE activities SET route_segments_preview=? WHERE id=?").run(JSON.stringify(segmentedPreview), id);
+  refreshRouteMunicipalities(id, activity.route);
+  if (!skipEffects && !refreshMergeForPart(id)) {
+    matchActivityToPlannedSession(id, activity.startAt, value(activity.durationS));
+    enqueueActivityAnalysis(id, fingerprintActivityPayload(serializedActivity));
+  }
+  invalidateAnalyticsCache();
 
   return existing ? "updated" : "created";
 }
 
 export function excludeActivity(id: string) {
   const activity = db
-    .prepare("SELECT source_id sourceId FROM activities WHERE id = ?")
+    .prepare("SELECT source_id sourceId FROM visible_activities WHERE id = ?")
     .get(id) as { sourceId: string } | undefined;
   if (!activity) return false;
 
   db.transaction(() => {
+    const parts = db.prepare("SELECT a.id, a.source_id sourceId FROM activities a JOIN activity_merge_parts p ON p.activity_id=a.id WHERE p.merged_activity_id=?").all(id) as Array<{ id: string; sourceId: string }>;
+    for (const part of parts) {
+      db.prepare("INSERT INTO excluded_activities(source_id,deleted_at) VALUES (?,?) ON CONFLICT(source_id) DO NOTHING").run(part.sourceId, new Date().toISOString());
+      db.prepare("DELETE FROM activities WHERE id=?").run(part.id);
+    }
     db.prepare(
       `INSERT INTO excluded_activities(source_id, deleted_at) VALUES (?, ?)
        ON CONFLICT(source_id) DO UPDATE SET deleted_at=excluded.deleted_at`,
     ).run(activity.sourceId, new Date().toISOString());
     db.prepare("DELETE FROM activities WHERE id = ?").run(id);
   })();
+  invalidateAnalyticsCache();
   return true;
 }
 
 export async function registerActivityRoutes(app: FastifyInstance) {
+  await registerActivityMergeRoutes(app);
   rebuildRoutePreviews();
   rebuildSpeedRoutePreviews();
+  backfillRouteMunicipalities();
 
   app.post<{ Body: { expectedCount?: number; warnings?: string[] } }>(
     "/api/imports",
@@ -247,11 +314,12 @@ export async function registerActivityRoutes(app: FastifyInstance) {
         });
       }
       db.transaction(() => {
-        db.prepare("DELETE FROM activities WHERE seen_import_id <> ?").run(request.params.id);
+        db.prepare("DELETE FROM activities WHERE seen_import_id <> ? AND id NOT IN (SELECT activity_id FROM activity_merges) AND id NOT IN (SELECT activity_id FROM activity_merge_parts)").run(request.params.id);
         db.prepare(
           "UPDATE import_runs SET status='complete', completed_at=? WHERE id=?",
         ).run(new Date().toISOString(), request.params.id);
       })();
+      invalidateAnalyticsCache();
       return { complete: true, activities: run.received_count };
     },
   );
@@ -262,7 +330,7 @@ export async function registerActivityRoutes(app: FastifyInstance) {
     async (request): Promise<DashboardSummary> => dashboardSummary(request.query),
   );
 
-  app.get<{ Querystring: { from?: string; to?: string; limit?: number } }>(
+  app.get<{ Querystring: { from?: string; to?: string; limit?: number; offset?: number; bikeId?: string } }>(
     "/api/activities",
     { preHandler: requireSession },
     async (request): Promise<ActivitySummary[]> => {
@@ -276,11 +344,20 @@ export async function registerActivityRoutes(app: FastifyInstance) {
         where.push("start_at <= ?");
         params.push(request.query.to);
       }
+      if (request.query.bikeId) {
+        if (request.query.bikeId === "unassigned") where.push("NOT EXISTS (SELECT 1 FROM activity_bikes ab WHERE ab.activity_id=visible_activities.id AND ab.bike_id IS NOT NULL)");
+        else { where.push("EXISTS (SELECT 1 FROM activity_bikes ab WHERE ab.activity_id=visible_activities.id AND ab.bike_id=?)"); params.push(request.query.bikeId); }
+      }
       const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
       params.push(Math.min(Math.max(Number(request.query.limit ?? 500), 1), 2000));
+      params.push(Math.max(0, Math.floor(Number(request.query.offset) || 0)));
       const rows = db
         .prepare(
-          `SELECT id, source_id sourceId, title, start_at startAt, end_at endAt,
+          `SELECT id, source_id sourceId,
+            route_summary routeSummary,
+            COALESCE(NULLIF(route_title, ''), title, 'Ruta sin identificar') title,
+            COALESCE(NULLIF(start_location, ''), 'Sin identificar') startLocation,
+            start_at startAt, end_at endAt,
             indoor, duration_s durationS, moving_time_s movingTimeS,
             distance_m distanceM, energy_kcal energyKcal,
             elevation_gain_m elevationGainM, average_speed_mps averageSpeedMps,
@@ -288,17 +365,25 @@ export async function registerActivityRoutes(app: FastifyInstance) {
             average_heart_rate_bpm averageHeartRateBpm,
             average_power_w averagePowerW, average_cadence_rpm averageCadenceRpm,
             has_route hasRoute, route_preview routePreview,
-            route_speed_preview routeSpeedPreview
-           FROM activities ${clause} ORDER BY start_at DESC LIMIT ?`,
+            route_speed_preview routeSpeedPreview, route_segments_preview routePreviewSegments
+           FROM visible_activities ${clause} ORDER BY start_at DESC, id DESC LIMIT ? OFFSET ?`,
         )
         .all(...params) as Array<Record<string, unknown>>;
-      return rows.map((row) => ({
-        ...(row as unknown as ActivitySummary),
-        indoor: Boolean(row.indoor),
-        hasRoute: Boolean(row.hasRoute),
-        routePreview: JSON.parse(String(row.routePreview)),
-        routeSpeedPreview: JSON.parse(String(row.routeSpeedPreview)),
-      }));
+      return rows.map((row) => {
+        const preview = JSON.parse(String(row.routePreview)) as ActivitySummary["routePreview"];
+        const segments = JSON.parse(String(row.routePreviewSegments)) as NonNullable<ActivitySummary["routePreviewSegments"]>;
+        return {
+          ...(row as unknown as ActivitySummary),
+          bike: activityBike(String(row.id)),
+          indoor: Boolean(row.indoor),
+          hasRoute: Boolean(row.hasRoute),
+          ...countedActivityDistance(String(row.id), Boolean(row.indoor), row.distanceM as number | null),
+          mapFallbackLocation: row.hasRoute ? null : HOME_MAP_FALLBACK,
+          routePreview: preview,
+          routePreviewSegments: segments.length ? segments : [preview],
+          routeSpeedPreview: JSON.parse(String(row.routeSpeedPreview)),
+        };
+      });
     },
   );
 
@@ -307,10 +392,43 @@ export async function registerActivityRoutes(app: FastifyInstance) {
     { preHandler: requireSession },
     async (request, reply) => {
       const row = db
-        .prepare("SELECT payload_gzip FROM activity_payloads WHERE activity_id = ?")
-        .get(request.params.id) as { payload_gzip: Buffer } | undefined;
+        .prepare(`SELECT p.payload_gzip, a.route_summary routeSummary,
+          COALESCE(NULLIF(a.route_title, ''), a.title, 'Ruta sin identificar') title
+          FROM activity_payloads p JOIN visible_activities a ON a.id = p.activity_id
+          WHERE p.activity_id = ?`)
+        .get(request.params.id) as { payload_gzip: Buffer; title: string; routeSummary: string | null } | undefined;
       if (!row) return reply.code(404).send({ error: "activity_not_found" });
-      return JSON.parse(gunzipSync(row.payload_gzip).toString("utf8"));
+      const activity = JSON.parse(gunzipSync(row.payload_gzip).toString("utf8")) as NormalizedCyclingActivityV1;
+      if (activity.merge) {
+        const merge = db.prepare("SELECT review_reason reason FROM activity_merges WHERE activity_id=?").get(request.params.id) as { reason: string | null };
+        activity.merge.reviewReason = merge?.reason ?? null;
+      }
+      const counted = countedActivityDistance(request.params.id, activity.indoor, activity.distanceM.value);
+      const response: ActivityDetailResponse = {
+        ...activity,
+        bike: activityBike(request.params.id),
+        title: row.title,
+        routeSummary: row.routeSummary,
+        mapFallbackLocation: activity.route.length ? null : HOME_MAP_FALLBACK,
+        countedDistanceM: counted.distanceM,
+        distanceEstimated: counted.distanceEstimated,
+      };
+      return response;
+    },
+  );
+
+  app.get<{ Params: { id: string } }>(
+    "/api/activities/:id/equivalent-distance",
+    { preHandler: requireSession },
+    async (request, reply): Promise<EquivalentDistanceEstimate | { error: string }> => {
+      const row = db.prepare(`SELECT p.payload_gzip, a.start_at startAt
+        FROM activity_payloads p JOIN visible_activities a ON a.id=p.activity_id
+        WHERE p.activity_id=?`).get(request.params.id) as { payload_gzip: Buffer; startAt: string } | undefined;
+      if (!row) return reply.code(404).send({ error: "activity_not_found" });
+      const activity = JSON.parse(gunzipSync(row.payload_gzip).toString("utf8")) as NormalizedCyclingActivityV1;
+      if (!activity.indoor) return reply.code(409).send({ error: "activity_not_indoor" });
+
+      return getEquivalentDistanceEstimate(request.params.id)!;
     },
   );
 

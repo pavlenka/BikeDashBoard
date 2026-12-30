@@ -1,3 +1,4 @@
+import { AppIcon } from "./AppIcon";
 import { useEffect, useRef, useState } from "react";
 
 import type { ImportPreview, NormalizedCyclingActivityV1 } from "../../shared/contracts";
@@ -98,7 +99,7 @@ export function ImportPanel({ onImported }: { onImported: () => void }) {
           if (file) parse(file);
           event.target.value = "";
         }} />
-        <span className="drop-zone__icon" aria-hidden="true">↥</span>
+        <span className="drop-zone__icon" aria-hidden="true"><AppIcon name="upload" size={28} /></span>
         <strong>{progress ? progress.detail : "Seleccionar export.zip"}</strong>
         <small>{progress ? `${Math.round(progress.value * 100)}%` : "El archivo completo nunca sale del navegador"}</small>
         {progress && <span className="progress-track"><span style={{ width: `${progress.value * 100}%` }} /></span>}

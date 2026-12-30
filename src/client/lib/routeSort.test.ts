@@ -3,7 +3,7 @@ import type { ActivitySummary } from "../../shared/contracts";
 import { sortRoutes } from "./routeSort";
 
 function route(id: string, overrides: Partial<ActivitySummary> = {}): ActivitySummary {
-  return { id, sourceId: id, title: id, startAt: "2026-01-01T08:00:00Z", endAt: "2026-01-01T09:00:00Z", indoor: false, durationS: 3600, movingTimeS: 3500, distanceM: 20_000, energyKcal: 500, elevationGainM: 200, averageSpeedMps: 6, maximumSpeedMps: 10, averageHeartRateBpm: 140, averagePowerW: 180, averageCadenceRpm: 85, hasRoute: true, routePreview: [], routeSpeedPreview: [], ...overrides };
+  return { id, sourceId: id, title: id, startLocation: id, startAt: "2026-01-01T08:00:00Z", endAt: "2026-01-01T09:00:00Z", indoor: false, durationS: 3600, movingTimeS: 3500, distanceM: 20_000, energyKcal: 500, elevationGainM: 200, averageSpeedMps: 6, maximumSpeedMps: 10, averageHeartRateBpm: 140, averagePowerW: 180, averageCadenceRpm: 85, hasRoute: true, routePreview: [], routeSpeedPreview: [], ...overrides };
 }
 
 describe("sortRoutes", () => {
@@ -23,8 +23,8 @@ describe("sortRoutes", () => {
     expect(sortRoutes(routes, "maximumSpeedMps", "desc").map(({ id }) => id)).toEqual(["fast", "medium", "slow"]);
   });
 
-  it("sorts titles using Spanish collation", () => {
-    const routes = [route("z", { title: "Zaragoza" }), route("a", { title: "Ávila" })];
-    expect(sortRoutes(routes, "title", "asc").map(({ id }) => id)).toEqual(["a", "z"]);
+  it("sorts starting locations using Spanish collation", () => {
+    const routes = [route("z", { startLocation: "Zaragoza" }), route("a", { startLocation: "Ávila" })];
+    expect(sortRoutes(routes, "startLocation", "asc").map(({ id }) => id)).toEqual(["a", "z"]);
   });
 });

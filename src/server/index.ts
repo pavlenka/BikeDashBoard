@@ -1,3 +1,5 @@
+import { registerTerrainRoutes } from "./routeTerrain.js";
+import { registerBikeRoutes } from "./bikes.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +15,8 @@ import { registerAuthRoutes } from "./auth.js";
 import { scheduleBackups } from "./backup.js";
 import { config } from "./config.js";
 import { registerHealthAutoExportRoutes } from "./healthAutoExport.js";
+import { registerCoachRoutes } from "./coach.js";
+import { registerActivityAnalysisRoutes, startActivityAnalysisWorker } from "./activityAnalysis.js";
 
 const app = Fastify({
   logger: {
@@ -34,8 +38,8 @@ await app.register(helmet, {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", "data:", "blob:", "https://tile.openstreetmap.org"],
-      connectSrc: ["'self'", "https://tile.openstreetmap.org"],
+      imgSrc: ["'self'", "data:", "blob:", "https://tiles.openfreemap.org", "https://tiles.mapterhorn.com"],
+      connectSrc: ["'self'", "https://tiles.openfreemap.org", "https://tiles.mapterhorn.com"],
       workerSrc: ["'self'", "blob:"],
       fontSrc: ["'self'"],
     },
@@ -59,8 +63,12 @@ app.addHook("onRequest", async (request, reply) => {
 app.get("/healthz", async () => ({ status: "ok" }));
 await registerAuthRoutes(app);
 await registerActivityRoutes(app);
+await registerBikeRoutes(app);
+await registerTerrainRoutes(app);
 await registerAnalyticsRoutes(app);
 await registerHealthAutoExportRoutes(app);
+await registerCoachRoutes(app);
+await registerActivityAnalysisRoutes(app);
 
 if (config.isProduction) {
   const clientRoot = path.resolve(
@@ -75,5 +83,7 @@ if (config.isProduction) {
 }
 
 scheduleBackups(app.log);
+const stopActivityAnalysisWorker = startActivityAnalysisWorker(app.log);
+app.addHook("onClose", async () => stopActivityAnalysisWorker());
 
 await app.listen({ port: config.port, host: config.host });

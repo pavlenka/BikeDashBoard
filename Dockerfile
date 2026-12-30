@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:26-bookworm-slim AS build
+FROM node:26.12.1-bookworm-slim AS build
 WORKDIR /app
 RUN apt-get update \
   && apt-get install --no-install-recommends -y g++ make python3 \
@@ -8,10 +8,12 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json tsconfig.server.json vite.config.ts ./
+COPY public ./public
 COPY src ./src
+COPY scripts/copy-geodata.mjs ./scripts/copy-geodata.mjs
 RUN npm run build
 
-FROM node:26-bookworm-slim AS production-dependencies
+FROM node:26.12.1-bookworm-slim AS production-dependencies
 WORKDIR /app
 RUN apt-get update \
   && apt-get install --no-install-recommends -y g++ make python3 \
@@ -19,7 +21,7 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-FROM node:26-bookworm-slim AS runtime
+FROM node:26.12.1-bookworm-slim AS runtime
 RUN apt-get update \
   && apt-get install --no-install-recommends -y age ca-certificates \
   && rm -rf /var/lib/apt/lists/*

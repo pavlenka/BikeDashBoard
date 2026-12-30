@@ -1,8 +1,11 @@
+import { sampleSeconds } from "../shared/segments.js";
+import type { SensorSeriesPoint } from "../shared/contracts.js";
 import { gunzipSync } from "node:zlib";
 
 import type { FastifyInstance } from "fastify";
 
 import type {
+  ActivityHeartRateZones,
   ActivityTypeFilter,
   AnalyticsCoverage,
   AnalyticsOverview,
@@ -19,6 +22,7 @@ import type {
 } from "../shared/contracts.js";
 import { requireSession } from "./auth.js";
 import { db } from "./db.js";
+import { countedActivityDistance, invalidateEquivalentDistanceCache } from "./equivalentDistanceStore.js";
 
 export interface ActivityRow {
   id: string;
@@ -53,14 +57,16 @@ const activitySql = `SELECT id, title, start_at startAt, end_at endAt, timezone,
   average_heart_rate_bpm averageHeartRateBpm,
   maximum_heart_rate_bpm maximumHeartRateBpm, average_power_w averagePowerW,
   average_cadence_rpm averageCadenceRpm, has_route hasRoute
-  FROM activities ORDER BY start_at`;
+  FROM visible_activities ORDER BY start_at`;
 
 const cache = new Map<string, AnalyticsOverview>();
+export function invalidateAnalyticsCache() { cache.clear(); invalidateEquivalentDistanceCache(); }
 const DAY_MS = 86_400_000;
 const EARTH_RADIUS_M = 6_378_137;
 
 function allRows() {
-  return db.prepare(activitySql).all() as ActivityRow[];
+  const rows = db.prepare(activitySql).all() as ActivityRow[];
+  return rows.map((row) => ({ ...row, ...countedActivityDistance(row.id, Boolean(row.indoor), row.distanceM) }));
 }
 
 export function localDateParts(value: string | number | Date, timezone: string) {
@@ -244,7 +250,7 @@ function deltas(current: AnalyticsTotals, previous: AnalyticsTotals | null) {
 }
 
 function payload(activityId: string) {
-  const row = db.prepare("SELECT payload_gzip payload FROM activity_payloads WHERE activity_id = ?")
+  const row = db.prepare("SELECT payload_gzip payload FROM activity_payloads WHERE activity_id = ? AND activity_id IN (SELECT id FROM visible_activities)")
     .get(activityId) as { payload: Buffer } | undefined;
   return row ? JSON.parse(gunzipSync(row.payload).toString("utf8")) as NormalizedCyclingActivityV1 : null;
 }
@@ -270,7 +276,7 @@ export function heartRateZones(preferences: AnalyticsPreferences) {
   }));
 }
 
-function activityHeartRate(activity: NormalizedCyclingActivityV1) {
+function activityHeartRate(activity: NormalizedCyclingActivityV1): SensorSeriesPoint[] {
   const direct = activity.series.heartRate;
   if (direct.length) return direct;
   return activity.route
@@ -279,20 +285,17 @@ function activityHeartRate(activity: NormalizedCyclingActivityV1) {
 }
 
 export function calculateZoneSeconds(
-  samples: Array<{ timestamp: string; value: number }>,
+  samples: SensorSeriesPoint[],
   zoneTemplate: ReturnType<typeof heartRateZones>,
 ) {
   const zones = zoneTemplate.map((zone) => ({ ...zone, seconds: 0, percentage: 0 }));
   if (!samples.length || !zones.length) return zones;
   const ordered = [...samples].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  const differences = ordered.slice(1).map((sample, index) => (Date.parse(sample.timestamp) - Date.parse(ordered[index].timestamp)) / 1000)
+  const differences = ordered.slice(1).map((sample, index) => sample.segmentStart ? 0 : (Date.parse(sample.timestamp) - Date.parse(ordered[index].timestamp)) / 1000)
     .filter((seconds) => seconds > 0 && seconds < 600);
   const cadence = Math.max(1, median(differences));
   ordered.forEach((sample, index) => {
-    const raw = index < ordered.length - 1
-      ? (Date.parse(ordered[index + 1].timestamp) - Date.parse(sample.timestamp)) / 1000
-      : cadence;
-    const seconds = Math.min(Math.max(raw, 1), cadence * 2);
+    const seconds = sampleSeconds(ordered, index, cadence);
     const zone = zones.find((candidate, zoneIndex) => sample.value >= candidate.fromBpm
       && (zoneIndex === zones.length - 1 ? sample.value <= candidate.toBpm : sample.value < candidate.toBpm));
     if (zone) zone.seconds += seconds;
@@ -300,6 +303,64 @@ export function calculateZoneSeconds(
   const total = zones.reduce((sum, zone) => sum + zone.seconds, 0);
   zones.forEach((zone) => { zone.percentage = total ? zone.seconds / total : 0; });
   return zones;
+}
+
+function zoneForHeartRate(value: number, zones: ReturnType<typeof heartRateZones>) {
+  return zones.findIndex((candidate, index) => value >= candidate.fromBpm
+    && (index === zones.length - 1 ? value <= candidate.toBpm : value < candidate.toBpm));
+}
+
+export function calculateActivityHeartRateZones(
+  activity: NormalizedCyclingActivityV1,
+  preferences: AnalyticsPreferences,
+): ActivityHeartRateZones {
+  const template = heartRateZones(preferences);
+  const samples = activityHeartRate(activity);
+  if (!template.length) {
+    return { configured: false, hasHeartRate: samples.length > 0, totalSeconds: 0, totalDistanceM: 0, zones: [] };
+  }
+
+  const timed = calculateZoneSeconds(samples, template);
+  const heartRateTotals = template.map(() => ({ weighted: 0, seconds: 0 }));
+  const ordered = [...samples].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  const differences = ordered.slice(1).map((sample, index) => sample.segmentStart ? 0 : (Date.parse(sample.timestamp) - Date.parse(ordered[index].timestamp)) / 1000)
+    .filter((seconds) => seconds > 0 && seconds < 600);
+  const cadence = Math.max(1, median(differences));
+  ordered.forEach((sample, index) => {
+    const seconds = sampleSeconds(ordered, index, cadence);
+    const zoneIndex = zoneForHeartRate(sample.value, template);
+    if (zoneIndex >= 0) {
+      heartRateTotals[zoneIndex].weighted += sample.value * seconds;
+      heartRateTotals[zoneIndex].seconds += seconds;
+    }
+  });
+
+  const distances = template.map(() => 0);
+  for (let index = 1; index < activity.route.length; index += 1) {
+    const previous = activity.route[index - 1];
+    const current = activity.route[index];
+    if (current.segmentStart) continue;
+    const values = [previous.heartRateBpm, current.heartRateBpm]
+      .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    if (!values.length) continue;
+    const zoneIndex = zoneForHeartRate(values.reduce((sum, value) => sum + value, 0) / values.length, template);
+    if (zoneIndex >= 0) distances[zoneIndex] += haversine(previous, current);
+  }
+
+  const zones = timed.map((zone, index) => ({
+    ...zone,
+    distanceM: distances[index],
+    averageHeartRateBpm: heartRateTotals[index].seconds
+      ? heartRateTotals[index].weighted / heartRateTotals[index].seconds
+      : null,
+  }));
+  return {
+    configured: true,
+    hasHeartRate: samples.length > 0,
+    totalSeconds: zones.reduce((sum, zone) => sum + zone.seconds, 0),
+    totalDistanceM: zones.reduce((sum, zone) => sum + zone.distanceM, 0),
+    zones,
+  };
 }
 
 function haversine(a: RoutePoint, b: RoutePoint) {
@@ -336,6 +397,7 @@ export function routeCells(route: RoutePoint[]) {
   for (let index = 1; index < route.length; index += 1) {
     const a = route[index - 1];
     const b = route[index];
+    if (b.segmentStart) { cells.add(routeCell(b.latitude, b.longitude)); continue; }
     const steps = Math.max(1, Math.ceil(haversine(a, b) / 100));
     for (let step = 1; step <= steps; step += 1) {
       const ratio = step / steps;
@@ -510,10 +572,48 @@ function queryRange(from: string | undefined, to: string | undefined, timezone: 
 }
 
 function signature() {
-  const activity = db.prepare("SELECT COUNT(*) count, COALESCE(MAX(updated_at), '') value FROM activities").get() as { count: number; value: string };
+  const activity = db.prepare("SELECT COUNT(*) count, COALESCE(MAX(updated_at), '') value FROM visible_activities").get() as { count: number; value: string };
   const preferences = db.prepare("SELECT updated_at value FROM analytics_preferences WHERE id = 1").get() as { value: string };
   const goals = db.prepare("SELECT COALESCE(MAX(updated_at), '') value FROM period_goals").get() as { value: string };
   return `${activity.count}:${activity.value}|${preferences.value}|${goals.value}`;
+}
+
+/** Average over every calendar period touched by the interval, including empty ones.
+ * Rows are already filtered by the caller; absent history starts at the first ride.
+ */
+export function trainingTimeAverages(rows: ActivityRow[], from: string | null, to: string, timezone: string) {
+  const start = from ?? rows.reduce<string | null>((first, row) =>
+    first === null || Date.parse(row.startAt) < Date.parse(first) ? row.startAt : first, null) ?? to;
+  const first = localDateParts(start, timezone);
+  const last = localDateParts(to, timezone);
+  const weeks = Math.max(1, Math.round((Date.parse(periodStart(to, "week", timezone))
+    - Date.parse(periodStart(start, "week", timezone))) / (7 * 86_400_000)) + 1);
+  const months = Math.max(1, (last.year - first.year) * 12 + last.month - first.month + 1);
+  const years = Math.max(1, last.year - first.year + 1);
+  const durations = rows.map(row => row.durationS).filter((value): value is number => value !== null);
+  const hours = rows.length && !durations.length ? null : durations.reduce((sum, value) => sum + value, 0) / 3600;
+  return {
+    weeklyHours: hours === null ? null : hours / weeks,
+    monthlyHours: hours === null ? null : hours / months,
+    yearlyHours: hours === null ? null : hours / years,
+  };
+}
+
+export function dashboardTotals(rows: ActivityRow[]) {
+  const outdoor = rows.filter((row) => !row.indoor);
+  const indoor = rows.filter((row) => row.indoor);
+  const average = (key: "durationS" | "elevationGainM" | "energyKcal") => {
+    const values = outdoor.map((row) => row[key]).filter((value): value is number => value !== null);
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+  };
+  return {
+    ...totals(outdoor),
+    indoorDistanceM: indoor.reduce((sum, row) => sum + (row.distanceM ?? 0), 0),
+    indoorRides: indoor.length,
+    averageDurationS: average("durationS"),
+    averageElevationGainM: average("elevationGainM"),
+    averageEnergyKcal: average("energyKcal"),
+  };
 }
 
 export function dashboardSummary(query: { from?: string; to?: string; groupBy?: TimeGranularity }): DashboardSummary {
@@ -525,12 +625,13 @@ export function dashboardSummary(query: { from?: string; to?: string; groupBy?: 
   const fromMs = query.from ? Date.parse(query.from) : Number.NEGATIVE_INFINITY;
   const toMs = query.to ? Date.parse(query.to) : Number.POSITIVE_INFINITY;
   const selected = filterRows(rows, fromMs, toMs, "all");
-  const summary = totals(selected);
+  const summary = dashboardTotals(selected);
   return {
     from: query.from ?? null,
     to: query.to ?? null,
     granularity,
     ...summary,
+    trainingTime: trainingTimeAverages(filterRows(rows, Number.NEGATIVE_INFINITY, Date.now(), "all"), null, new Date().toISOString(), preferences.timezone),
     series: buildSeries(selected, granularity, preferences.timezone),
   };
 }
@@ -608,6 +709,7 @@ function overview(query: {
       granularity,
       activityType,
     },
+    trainingTime: trainingTimeAverages(selected, fromMs > 0 ? new Date(fromMs).toISOString() : null, new Date(toMs).toISOString(), preferences.timezone),
     totals: currentTotals,
     previousTotals,
     deltas: deltas(currentTotals, previousTotals),
@@ -668,6 +770,15 @@ export async function registerAnalyticsRoutes(app: FastifyInstance) {
   );
 
   app.get("/api/analytics/preferences", { preHandler: requireSession }, async () => readPreferences());
+  app.get<{ Params: { id: string } }>(
+    "/api/activities/:id/heart-rate-zones",
+    { preHandler: requireSession },
+    async (request, reply) => {
+      const activity = payload(request.params.id);
+      if (!activity) return reply.code(404).send({ error: "activity_not_found" });
+      return calculateActivityHeartRateZones(activity, readPreferences());
+    },
+  );
   app.put<{ Body: AnalyticsPreferences }>(
     "/api/analytics/preferences",
     { preHandler: requireSession },

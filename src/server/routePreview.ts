@@ -1,4 +1,5 @@
 import type { RoutePoint, RouteSpeedPoint } from "../shared/contracts.js";
+import { splitSegments } from "../shared/segments.js";
 
 const EARTH_RADIUS_M = 6_378_137;
 const INITIAL_TOLERANCE_M = 2;
@@ -69,16 +70,25 @@ function previewIndices(route: RoutePoint[]) {
 }
 
 export function createRoutePreview(route: RoutePoint[]) {
-  return previewIndices(route).map((index) => [route[index].longitude, route[index].latitude] as [number, number]);
+  return createSegmentedRoutePreview(route).flat();
+}
+
+export function createSegmentedRoutePreview(route: RoutePoint[]) {
+  return splitSegments(route).map((part) => previewIndices(part).map((index) => [part[index].longitude, part[index].latitude] as [number, number]));
 }
 
 export function createSpeedRoutePreview(route: RoutePoint[]): RouteSpeedPoint[] {
+  return splitSegments(route).flatMap((part) => speedPreview(part));
+}
+
+function speedPreview(route: RoutePoint[]): RouteSpeedPoint[] {
   const indices = route.length <= MAX_PREVIEW_POINTS
     ? route.map((_point, index) => index)
     : Array.from({ length: MAX_PREVIEW_POINTS }, (_value, index) =>
         Math.round(index * (route.length - 1) / (MAX_PREVIEW_POINTS - 1)),
       );
   return indices.map((index) => ({
+    ...(route[index].segmentStart ? { segmentStart: true } : {}),
     latitude: route[index].latitude,
     longitude: route[index].longitude,
     speedMps: route[index].speedMps ?? null,

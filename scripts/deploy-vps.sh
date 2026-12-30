@@ -21,6 +21,25 @@ readonly APP_ROOT="${DEPLOY_ROOT}/app"
 
 cd "${PROJECT_ROOT}"
 
+# La instalación en el volumen de aplicaciones utiliza un montaje bind.
+# Consultar el UUID desde la configuración privada del servidor.
+[[ "$APP_ROOT" =~ ^/[a-zA-Z0-9._/-]+$ && "$APP_ROOT" != *..* ]] || exit 1
+if [[ "$DEPLOY_ROOT" == */bikedashboard ]]; then
+  ssh "${DEPLOY_HOST}" "bash -s -- '$APP_ROOT'" <<'CHECK_MOUNT'
+set -eu
+app=$1
+src=$(findmnt --fstab --evaluate -nr --mountpoint "$app" -o SOURCE)
+fsroot=$(findmnt -nr --mountpoint "$app" -o FSROOT)
+test -n "$fsroot" && test "$fsroot" != / || exit 1
+mount=${src%"$fsroot"}
+test "$mount" != "$src"
+test "$mount" != /
+wanted=$(findmnt --fstab --evaluate -nr --mountpoint "$mount" -o UUID)
+test -n "$wanted"
+test "$(findmnt -nr --mountpoint "$app" -o UUID)" = "$wanted"
+test "$(findmnt -nr --mountpoint "$mount" -o UUID)" = "$wanted"
+CHECK_MOUNT
+fi
 ssh "${DEPLOY_HOST}" "mkdir -p '${APP_ROOT}' '${DEPLOY_ROOT}/data' '${DEPLOY_ROOT}/backups' && chmod 700 '${DEPLOY_ROOT}/data' '${DEPLOY_ROOT}/backups'"
 
 rsync -az --delete \
