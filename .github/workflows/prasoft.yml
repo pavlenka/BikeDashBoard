@@ -1,0 +1,38 @@
+name: Prasoft
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prasoft-bike-produccion
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'pavlenka/BikeDashBoard' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Probar y empaquetar el commit
+        run: bash .prasoft/build.sh
+      - name: Publicar solo si sigue siendo la última versión
+        if: vars.PRASOFT_PUBLISH == 'true'
+        env:
+          PRASOFT_SSH: ${{ secrets.PRASOFT_SSH }}
+          PRASOFT_READ_TOKEN: ${{ github.token }}
+        run: python3 -I .prasoft/send.py bike main
