@@ -11,7 +11,7 @@ src/shared/contracts.ts       Contrato de datos (DATA_SCHEMA_VERSION = "apple-he
 src/server/                   index, config, db, auth, activities, healthAutoExport, analytics,
                               activityAnalysis, coach, routePreview, backup
 src/client/                   App React, componentes, importador ZIP (worker), lib
-scripts/deploy-vps.sh         Deploy al VPS
+scripts/deploy-vps.sh         Método manual anterior
 scripts/health-auto-export-setup.mjs  Genera los enlaces de configuración de HAE
 ```
 
@@ -29,10 +29,14 @@ scripts/health-auto-export-setup.mjs  Genera los enlaces de configuración de HA
 - Workouts: `POST /api/auto-export/workouts`, `Authorization: Bearer <HEALTH_AUTO_EXPORT_TOKEN>`, JSON v2 con rutas. Solo ciclismo (HealthKit `workouttypes=13`). Idempotente por UUID.
 - Métricas: `POST /api/auto-export/metrics`, mismo token, `aggregatedata=true`, `interval=days`.
 
-## Deploy
+## Publicación desde GitHub
 
-- El host y el directorio de producción se configuran en `.deploy.env`. Dentro del directorio se mantienen `app/`, `data/`, `backups/` y la configuración de producción. El envío del código afecta exclusivamente a `app/`.
-- Comando: `bash scripts/deploy-vps.sh` (lee `.deploy.env`, ignorado).
+La rama de producción `main` de `pavlenka/BikeDashBoard` activa **Actions → Prasoft**. Trabaja sobre una copia actualizada de GitHub y compara los cambios locales antes de integrarlos. Una rama de trabajo permite guardar cambios sin publicar.
+
+Con `PRASOFT_PUBLISH` activa, el flujo prueba el commit y envía la versión al VPS. Comprueba la revisión y el resultado del paso de publicación en GitHub. Evita ejecutar a la vez los scripts manuales antiguos o recrear el servicio con Compose.
+
+- Los archivos `.deploy.env` y `.env` son privados. Los directorios `data/` y `backups/` quedan fuera de la imagen.
+- La imagen se construye en GitHub. La configuración, los datos y las copias se conservan en el VPS.
 - URL pública: https://bike.prasoft.es (Traefik + Let's Encrypt DNS challenge Cloudflare). Contenedor `bike-dashboard`, red `prasoft_traefik`, puerto interno 3001.
 - Variables: `BOOTSTRAP_TOKEN`, `HEALTH_AUTO_EXPORT_TOKEN`, `BACKUP_AGE_RECIPIENT`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `COACH_MODEL`, `COACH_REASONING_EFFORT`, `COACH_TIMEOUT_MS`.
 - Verificación: `curl -fsS https://bike.prasoft.es/healthz` (200) y `docker ps` con `bike-dashboard` en `healthy`.
