@@ -99,6 +99,10 @@ export function AuthScreen({ setupRequired, onAuthenticated }: { setupRequired: 
             {showRecovery ? "Usar passkey" : "Usar código de recuperación"}
           </button>
         )}
+        <p className="auth-privacy">
+          Usamos cookies técnicas para verificar el acceso y mantener la sesión.{" "}
+          <a className="legal-link" href="https://prasoft.es/aviso-legal/#bike" target="_blank" rel="noopener noreferrer" aria-label="praSoft · Aviso legal, privacidad y cookies">praSoft · Privacidad y cookies</a>
+        </p>
       </section>
       <aside className="auth-route" aria-label="Ilustración de ruta ciclista">
         <RouteIllustration />

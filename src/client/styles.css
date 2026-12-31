@@ -1695,3 +1695,8 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   .maintenance-usage { gap: 10px; }
   .maintenance-usage dd { font-size: 18px; }
 }
+
+.auth-privacy, .app-privacy { margin: 24px 0 0; max-width: 46ch; color: var(--graphite); font-size: 14px; line-height: 1.55; }
+.app-privacy { padding-bottom: 20px; }
+.legal-link { color: inherit; text-decoration: underline; text-underline-offset: .22em; text-transform: none; letter-spacing: normal; }
+.auth-privacy .legal-link { display: block; margin-top: 5px; font-weight: 600; }

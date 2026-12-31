@@ -182,6 +182,7 @@ export default function App() {
         ) : view === "import" ? (
           <ImportPanel onImported={async () => { await loadDashboard(); setView("dashboard"); }} />
         ) : <SettingsPage recoverySession={Boolean(auth.recoverySession)} onAddPasskey={addPasskey} onLogout={logout} onSaved={loadDashboard} />}
+        <footer className="app-privacy"><a className="legal-link" href="https://prasoft.es/aviso-legal/#bike" target="_blank" rel="noopener noreferrer" aria-label="praSoft · Aviso legal, privacidad y cookies">praSoft · Privacidad y cookies</a></footer>
       </main>
 
       {recoveryCodes.length > 0 && (
